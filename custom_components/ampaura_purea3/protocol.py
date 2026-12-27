@@ -49,19 +49,44 @@ class NovaMessage:
                     return tenths / 10
         return None
 
-    @property
-    def solar_power(self) -> int | None:
-        """Return the observed solar input power in watts."""
+    def _telemetry_value(self, tag: int, length: int) -> bytes | None:
+        """Return the latest telemetry record with the expected layout."""
         if self.frame_type != 2:
             return None
         for record in reversed(self.records):
             if (
-                record.tag == 0x23
+                record.tag == tag
                 and record.metadata == b"\xff\x00\x00\x00"
-                and len(record.value) == 54
+                and len(record.value) == length
             ):
-                return int.from_bytes(record.value[7:9], "little")
+                return record.value
         return None
+
+    def _mppt_power(self, mode: int) -> int | None:
+        """Return MPPT input power, or zero if another source is in use.
+
+        Solar and DC charging share one reading; byte 25 identifies the source.
+        """
+        value = self._telemetry_value(0x23, 54)
+        if value is None:
+            return None
+        return int.from_bytes(value[7:9], "little") if value[25] == mode else 0
+
+    @property
+    def solar_power(self) -> int | None:
+        """Return the solar input power in watts."""
+        return self._mppt_power(1)
+
+    @property
+    def dc_input_power(self) -> int | None:
+        """Return the DC (car) charging input power in watts."""
+        return self._mppt_power(0)
+
+    @property
+    def ac_input_power(self) -> int | None:
+        """Return the inverter's active AC input power in watts."""
+        value = self._telemetry_value(0x21, 81)
+        return int.from_bytes(value[6:8], "little") if value is not None else None
 
 
 def parse_nova_message(payload: bytes) -> NovaMessage:

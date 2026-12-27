@@ -251,7 +251,9 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
                 bytes.fromhex("23 00 ff 00 00 00 36 00")
                 + bytes(7)
                 + watts.to_bytes(2, "little")
-                + bytes(45)
+                + bytes(16)
+                + b"\x01"
+                + bytes(28)
             )
 
         coordinator._handle_message(_message(_nova(solar_record(511))))
@@ -262,16 +264,31 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coordinator.data.solar_power, 511)
         coordinator._handle_message(_message(_nova(solar_record(0))))
         self.assertEqual(coordinator.data.solar_power, 0)
+        self.assertEqual(coordinator.data.dc_input_power, 0)
+        self.assertIsNone(coordinator.data.ac_input_power)
+        ac_record = (
+            bytes.fromhex("21 00 ff 00 00 00 51 00")
+            + bytes(6)
+            + (1200).to_bytes(2, "little")
+            + bytes(73)
+        )
+        coordinator._handle_message(_message(_nova(ac_record)))
+        coordinator._handle_message(_message(_nova(solar_record(511))))
+        self.assertEqual(coordinator.data.ac_input_power, 1200)
 
     async def test_solar_sensor_exposes_reported_watts(self):
         sensor = _load_module("sensor")
         coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
-        coordinator.data = self.module.ApplianceData(solar_power=508)
+        coordinator.data = self.module.ApplianceData(
+            solar_power=508, ac_input_power=1200, dc_input_power=90
+        )
         self.entry.entry_id = "entry-1"
         hass = types.SimpleNamespace(data={"ampaura_purea3": {"entry-1": coordinator}})
         add_entities = Mock()
         await sensor.async_setup_entry(hass, self.entry, add_entities)
-        solar = add_entities.call_args.args[0][2]
+        solar, ac, dc = add_entities.call_args.args[0][2:]
+        self.assertEqual([ac.native_value, dc.native_value], [1200, 90])
+        self.assertEqual(solar._attr_unique_id, "entry-1_solar_power")
         self.assertEqual(solar.native_value, 508)
         self.assertEqual(solar._attr_device_class, "power")
         self.assertEqual(solar._attr_native_unit_of_measurement, "W")

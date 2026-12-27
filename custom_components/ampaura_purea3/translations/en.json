@@ -57,6 +57,12 @@
       },
       "solar_power": {
         "name": "Solar input power"
+      },
+      "ac_input_power": {
+        "name": "AC input power"
+      },
+      "dc_input_power": {
+        "name": "DC input power"
       }
     }
   }

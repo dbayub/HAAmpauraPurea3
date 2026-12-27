@@ -43,6 +43,8 @@ class ApplianceData:
     serial: str | None = None
     battery_percentage: float | None = None
     solar_power: int | None = None
+    ac_input_power: int | None = None
+    dc_input_power: int | None = None
     notification_length: int | None = None
     output_state: int | None = None
 
@@ -259,6 +261,16 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                     nova.solar_power
                     if nova.solar_power is not None
                     else previous.solar_power
+                ),
+                ac_input_power=(
+                    nova.ac_input_power
+                    if nova.ac_input_power is not None
+                    else previous.ac_input_power
+                ),
+                dc_input_power=(
+                    nova.dc_input_power
+                    if nova.dc_input_power is not None
+                    else previous.dc_input_power
                 ),
                 notification_length=len(message.payload),
                 output_state=output_state,

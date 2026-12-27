@@ -29,7 +29,9 @@ async def async_setup_entry(
         [
             AmpauraSerialSensor(coordinator, entry),
             AmpauraBatteryLevelSensor(coordinator, entry),
-            AmpauraSolarPowerSensor(coordinator, entry),
+            AmpauraInputPowerSensor(coordinator, entry, "solar_power"),
+            AmpauraInputPowerSensor(coordinator, entry, "ac_input_power"),
+            AmpauraInputPowerSensor(coordinator, entry, "dc_input_power"),
         ]
     )
 
@@ -104,19 +106,22 @@ class AmpauraBatteryLevelSensor(AmpauraSensor):
         return self.coordinator.data.battery_percentage
 
 
-class AmpauraSolarPowerSensor(AmpauraSensor):
-    """Expose the observed solar input power."""
+class AmpauraInputPowerSensor(AmpauraSensor):
+    """Expose the input power reported for one charging source."""
 
     _attr_device_class = SensorDeviceClass.POWER
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_translation_key = "solar_power"
 
-    def __init__(self, coordinator: AmpauraCoordinator, entry: ConfigEntry) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator, entry, "solar_power")
+    def __init__(
+        self, coordinator: AmpauraCoordinator, entry: ConfigEntry, key: str
+    ) -> None:
+        """Initialize the sensor for an ApplianceData power field."""
+        super().__init__(coordinator, entry, key)
+        self._attr_translation_key = key
+        self._key = key
 
     @property
     def native_value(self) -> int | None:
-        """Return the solar input power in watts."""
-        return self.coordinator.data.solar_power
+        """Return the input power in watts."""
+        return getattr(self.coordinator.data, self._key)

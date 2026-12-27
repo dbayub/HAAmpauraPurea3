@@ -1,8 +1,8 @@
 # Ampaura Purea 3 for Home Assistant
 
 This custom integration subscribes to an Ampaura Purea 3's MQTT telemetry and
-provides serial-number, battery-level, and solar input power sensors, AC,
-DC, and USB output switches, charging settings, and ambient light control. It
+provides serial-number, battery-level, and solar, AC, and DC input power
+sensors, AC, DC, and USB output switches, charging settings, and ambient light control. It
 uses Home Assistant's configured MQTT integration; it does not run a broker.
 
 ## Setup
@@ -32,6 +32,10 @@ reflects the broker connection, not proof the station is online.
 Battery charge is decoded from the reported value in tenths of a percent;
 this mapping matches the labeled charging capture.
 Solar input power is reported in watts based on the same capture.
+AC input power and DC input power (called "Car DC Charging" in the app) use the
+field layout from the app's code. No capture includes AC or DC charging, so
+nonzero values have not been verified. Solar and DC charging share one reading
+with a source flag, so only one of them is nonzero at a time.
 
 Output switches require output telemetry received within the last 60 seconds.
 Commands preserve the most recently reported states of the other outputs and

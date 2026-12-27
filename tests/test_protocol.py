@@ -22,6 +22,10 @@ parse_nova_message = _PROTOCOL.parse_nova_message
 valid_topic_component = _PROTOCOL.valid_topic_component
 
 
+def _mppt(watts: int, mode: int) -> bytes:
+    return bytes(7) + watts.to_bytes(2, "little") + bytes(16) + bytes([mode]) + bytes(28)
+
+
 class ProtocolTests(unittest.TestCase):
     """Verify the observed query and identity parsing."""
 
@@ -111,7 +115,7 @@ class ProtocolTests(unittest.TestCase):
         metadata = b"\xff\x00\x00\x00"
         for watts in (0, 508, 511):
             with self.subTest(watts=watts):
-                data = bytes(7) + watts.to_bytes(2, "little") + bytes(45)
+                data = _mppt(watts, mode=1)
                 item = record(0x23, metadata, data)
                 self.assertEqual(
                     message(2, 0, bytes(8), (item,), True).solar_power, watts
@@ -124,6 +128,35 @@ class ProtocolTests(unittest.TestCase):
             self.assertIsNone(message(2, 0, bytes(8), (item,), True).solar_power)
         item = record(0x23, metadata, bytes(54))
         self.assertIsNone(message(1, 0, bytes(8), (item,), True).solar_power)
+
+    def test_mppt_mode_separates_solar_and_dc_input(self) -> None:
+        for mode, solar, dc in ((1, 484, 0), (0, 0, 484), (2, 0, 0)):
+            with self.subTest(mode=mode):
+                item = _PROTOCOL.NovaRecord(0x23, b"\xff\0\0\0", _mppt(484, mode))
+                message = _PROTOCOL.NovaMessage(2, 0, bytes(8), (item,), True)
+                self.assertEqual(message.solar_power, solar)
+                self.assertEqual(message.dc_input_power, dc)
+
+    def test_captured_solar_record(self) -> None:
+        value = bytes.fromhex(
+            "0008006c033700e401fe015f00e501bb00bf04bf047c027c02016c0c6c0c7101f1"
+        ) + bytes(21)
+        item = _PROTOCOL.NovaRecord(0x23, b"\xff\0\0\0", value)
+        message = _PROTOCOL.NovaMessage(2, 0, bytes(8), (item,), True)
+        self.assertEqual(message.solar_power, 484)
+        self.assertEqual(message.dc_input_power, 0)
+        self.assertIsNone(message.ac_input_power)
+
+    def test_ac_input_is_not_confused_with_ac_output(self) -> None:
+        # Captured with AC output on (119.6 V, 4.3 A, 504 W) and no AC input.
+        value = bytes.fromhex("00020000000000000000ac042b00f8015902") + bytes(63)
+        for watts in (0, 1200):
+            with self.subTest(watts=watts):
+                data = value[:6] + watts.to_bytes(2, "little") + value[8:]
+                item = _PROTOCOL.NovaRecord(0x21, b"\xff\0\0\0", data)
+                message = _PROTOCOL.NovaMessage(2, 0, bytes(8), (item,), True)
+                self.assertEqual(message.ac_input_power, watts)
+                self.assertIsNone(message.dc_input_power)
 
     def test_rejects_mismatched_message_length(self) -> None:
         with self.assertRaises(ValueError):
