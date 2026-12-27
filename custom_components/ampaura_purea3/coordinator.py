@@ -27,7 +27,13 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 _STATE_MAX_AGE = 60.0
 _COMMAND_TIMEOUT = 40.0
+_ACK_TIMEOUT = 5.0
 _SETTING_LENGTHS = {0x08: 2, 0x0E: 1, 0x10: 5, 0x20: 22}
+
+
+def _new_request_id() -> bytes:
+    """Return a random ID with the top bit clear, as in captured app commands."""
+    return secrets.randbits(23).to_bytes(3, "little")
 
 
 @dataclass(frozen=True)
@@ -259,6 +265,52 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
             )
         )
 
+    async def _async_send_command(
+        self,
+        payload: bytes,
+        is_confirmed: Callable[[], bool],
+        can_retry: Callable[[], bool],
+        connection_generation: int,
+    ) -> None:
+        """Publish a command and wait for confirmation.
+
+        The station occasionally ignores valid commands, so an unacknowledged
+        command is sent once more. The retry is skipped if telemetry shows the
+        value was changed elsewhere, since resending would undo that change.
+        """
+        event = self._command_event
+        assert event is not None
+
+        async def publish() -> None:
+            await mqtt.async_publish(
+                self.hass, self.command_topic, payload, qos=2, retain=False
+            )
+
+        await publish()
+        retry_at = asyncio.get_running_loop().time() + _ACK_TIMEOUT
+        retry_pending = True
+        async with asyncio.timeout(_COMMAND_TIMEOUT):
+            while True:
+                if (
+                    not self.connected
+                    or self._connection_generation != connection_generation
+                ):
+                    raise HomeAssistantError("MQTT disconnected during command")
+                if is_confirmed():
+                    return
+                if self._acknowledged:
+                    retry_pending = False
+                try:
+                    async with asyncio.timeout_at(retry_at if retry_pending else None):
+                        await event.wait()
+                except TimeoutError:
+                    retry_pending = False
+                    if can_retry():
+                        _LOGGER.debug("Command was not acknowledged; retrying once")
+                        await publish()
+                    continue
+                event.clear()
+
     async def async_set_output(self, mask: int, enabled: bool) -> None:
         """Update one output while preserving other freshly reported bits."""
         async with self._command_lock:
@@ -269,37 +321,23 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
             if target == state:
                 return
 
-            self._request_id = secrets.token_bytes(3)
+            self._request_id = _new_request_id()
             self._acknowledged = False
             self._command_event = asyncio.Event()
             connection_generation = self._connection_generation
             confirmed = False
             try:
-                await mqtt.async_publish(
-                    self.hass,
-                    self.command_topic,
-                    build_output_command(
-                        target, secrets.token_bytes(4), self._request_id
+                await self._async_send_command(
+                    build_output_command(target, self._request_id),
+                    lambda: (
+                        self._acknowledged
+                        and self._output_version > self._ack_output_version
+                        and self.data.output_state == target
                     ),
-                    qos=2,
-                    retain=False,
+                    lambda: self.data.output_state in (state, target),
+                    connection_generation,
                 )
-                async with asyncio.timeout(_COMMAND_TIMEOUT):
-                    while True:
-                        if (
-                            not self.connected
-                            or self._connection_generation != connection_generation
-                        ):
-                            raise HomeAssistantError("MQTT disconnected during output command")
-                        if (
-                            self._acknowledged
-                            and self._output_version > self._ack_output_version
-                            and self.data.output_state == target
-                        ):
-                            confirmed = True
-                            return
-                        await self._command_event.wait()
-                        self._command_event.clear()
+                confirmed = True
             except TimeoutError as err:
                 raise HomeAssistantError(
                     "Output command was not acknowledged and confirmed by telemetry"
@@ -326,34 +364,23 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                 return
 
             self._setting_tag = tag
-            self._request_id = secrets.token_bytes(3)
+            self._request_id = _new_request_id()
             self._acknowledged = False
             self._command_event = asyncio.Event()
             generation = self._connection_generation
             confirmed = False
             try:
-                await mqtt.async_publish(
-                    self.hass,
-                    self.command_topic,
-                    build_setting_command(
-                        tag, target, secrets.token_bytes(4), self._request_id
+                await self._async_send_command(
+                    build_setting_command(tag, target, self._request_id),
+                    lambda: (
+                        self._acknowledged
+                        and self._setting_versions.get(tag, 0) > self._setting_ack_version
+                        and self.setting_value(tag) == target
                     ),
-                    qos=2,
-                    retain=False,
+                    lambda: self.setting_value(tag) in (current, target),
+                    generation,
                 )
-                async with asyncio.timeout(_COMMAND_TIMEOUT):
-                    while True:
-                        if not self.connected or generation != self._connection_generation:
-                            raise HomeAssistantError("MQTT disconnected during setting command")
-                        if (
-                            self._acknowledged
-                            and self._setting_versions.get(tag, 0) > self._setting_ack_version
-                            and self.setting_value(tag) == target
-                        ):
-                            confirmed = True
-                            return
-                        await self._command_event.wait()
-                        self._command_event.clear()
+                confirmed = True
             except TimeoutError as err:
                 raise HomeAssistantError(
                     "Setting command was not acknowledged and confirmed by telemetry"

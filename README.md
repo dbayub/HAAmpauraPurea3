@@ -38,13 +38,16 @@ Commands preserve the most recently reported states of the other outputs and
 wait up to 40 seconds for an acknowledgment and subsequent matching telemetry.
 A failed or timed-out command requires fresh telemetry before another attempt.
 Avoid controlling outputs from another client at the same time: its changes
-could occur between the latest telemetry and a command. **Output control is
-experimental and failed in the captured Home Assistant tests**: the station
-received the MQTT messages but did not acknowledge the commands or change its
-reported output state. Tests with both MQTT QoS 1 and QoS 2 failed; the cause
-remains unknown. The app capture includes
-acknowledgments but no subsequent periodic output telemetry, so a command may
-still time out even if the station acts on it.
+could occur between the latest telemetry and a command. A command that is not
+acknowledged within 5 seconds is sent once more, because the station
+occasionally ignores valid commands, including those from the app.
+
+**Output control is experimental.** Earlier versions sent invalid checksums, so
+the station ignored every command from Home Assistant. Commands now carry the
+same CRC-16/X-25 checksums as the app and reproduce captured app commands
+exactly, but this has not yet been confirmed against a station from Home
+Assistant. Some app captures include acknowledgments but no subsequent periodic
+output telemetry, so a command may still time out even if the station acts on it.
 
 Charging mode, charging power limit, and ambient light commands use the same
 experimental command path as the output switches and have not been verified

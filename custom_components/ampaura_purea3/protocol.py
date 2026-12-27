@@ -111,32 +111,47 @@ def extract_serial(payload: bytes) -> str | None:
     return match.group().decode("ascii")
 
 
-def build_setting_command(
-    tag: int, value: bytes, header_field: bytes, request_id: bytes
-) -> bytes:
-    """Build a captured single-record write command."""
+def crc16_x25(data: bytes) -> int:
+    """Return the CRC-16/X-25 checksum used by NOVA frames."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x8408 if crc & 1 else crc >> 1
+    return crc ^ 0xFFFF
+
+
+def build_setting_command(tag: int, value: bytes, request_id: bytes) -> bytes:
+    """Build a single-record write command.
+
+    The station silently ignores commands unless both checksums are valid:
+    bytes 18-19 cover the body (byte 22 onward) and bytes 20-21 cover the
+    header (bytes 0-19, including the body checksum).
+    """
     if (
         not 0 <= tag <= 0xFFFF
         or len(value) > 0xFFFF - 18
-        or len(header_field) != 4
         or len(request_id) != 3
     ):
         raise ValueError("Invalid command fields")
-    return (
-        bytes.fromhex("4e 4f 56 41 00 01 01 00 00 00 02 00 00 00 00 00")
-        + (18 + len(value)).to_bytes(2, "little")
-        + header_field
-        + request_id
+    body = (
+        request_id
         + bytes.fromhex("7f 01 00 00 00 00 00")
         + tag.to_bytes(2, "little")
         + bytes.fromhex("ff 80 00 00")
         + len(value).to_bytes(2, "little")
         + value
     )
+    header = (
+        bytes.fromhex("4e 4f 56 41 00 01 01 00 00 00 02 00 00 00 00 00")
+        + len(body).to_bytes(2, "little")
+        + crc16_x25(body).to_bytes(2, "little")
+    )
+    return header + crc16_x25(header).to_bytes(2, "little") + body
 
 
-def build_output_command(state: int, header_field: bytes, request_id: bytes) -> bytes:
+def build_output_command(state: int, request_id: bytes) -> bytes:
     """Build the captured output-state command format."""
     if not 0 <= state <= 0xFF:
         raise ValueError("Invalid output command fields")
-    return build_setting_command(0x0A, bytes([state]), header_field, request_id)
+    return build_setting_command(0x0A, bytes([state]), request_id)

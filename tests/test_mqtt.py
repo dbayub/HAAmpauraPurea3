@@ -513,6 +513,65 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
                 await coordinator.async_set_output(1, True)
         self.assertFalse(coordinator.output_state_fresh)
 
+    async def test_unacknowledged_command_is_retried_once(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(_message(_output(0)))
+
+        async def publish(_hass, _topic, payload, **_kwargs):
+            if self.mqtt.async_publish.await_count == 2:
+                coordinator._handle_message(_message(_ack(payload)))
+                coordinator._handle_message(_message(_output(1)))
+
+        self.mqtt.async_publish.side_effect = publish
+        with patch.object(self.module, "_ACK_TIMEOUT", 0.01):
+            await coordinator.async_set_output(1, True)
+        first, second = self.mqtt.async_publish.await_args_list
+        self.assertEqual(first, second)
+        self.assertTrue(coordinator.output_state_fresh)
+
+    async def test_retry_is_limited_and_skipped_when_unsafe(self):
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        for name, acknowledge, reported, expected in (
+            ("no response", False, None, 2),
+            ("acknowledged", True, None, 1),
+            ("changed elsewhere", False, 0x70, 1),
+        ):
+            with self.subTest(name=name):
+                self.mqtt.async_publish.reset_mock()
+                coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+                coordinator.connected = True
+                coordinator._handle_message(_message(_output(0)))
+
+                async def publish(_hass, _topic, payload, **_kwargs):
+                    if acknowledge:
+                        coordinator._handle_message(_message(_ack(payload)))
+                    if reported is not None:
+                        coordinator._handle_message(_message(_output(reported)))
+
+                self.mqtt.async_publish.side_effect = publish
+                with (
+                    patch.object(self.module, "_ACK_TIMEOUT", 0.01),
+                    patch.object(self.module, "_COMMAND_TIMEOUT", 0.05),
+                    self.assertRaisesRegex(error, "not acknowledged and confirmed"),
+                ):
+                    await coordinator.async_set_output(1, True)
+                self.assertEqual(self.mqtt.async_publish.await_count, expected)
+
+    async def test_disconnect_during_command_fails_without_retry(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(_message(_output(0)))
+
+        async def publish(_hass, _topic, _payload, **_kwargs):
+            coordinator._connection_changed(False)
+
+        self.mqtt.async_publish.side_effect = publish
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        with self.assertRaisesRegex(error, "disconnected"):
+            await coordinator.async_set_output(1, True)
+        self.assertEqual(self.mqtt.async_publish.await_count, 1)
+
     async def test_disconnect_invalidates_output_state(self):
         coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
         coordinator.connected = True

@@ -129,42 +129,39 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_nova_message(b"NOVA" + bytes(28))
 
-    def test_build_output_command_matches_captured_layout(self) -> None:
-        command = _PROTOCOL.build_output_command(
-            0x0F, bytes.fromhex("6b 9b 8d 19"), bytes.fromhex("37 dc 1c")
-        )
-        self.assertEqual(
-            command,
-            bytes.fromhex(
-                "4e4f564100010100000002000000000013006b9b8d1937dc1c7f"
-                "0100000000000a00ff80000001000f"
-            ),
-        )
-        message = parse_nova_message(command)
-        self.assertEqual(message.records[0].value, b"\x0f")
+    def test_crc16_x25_check_value(self) -> None:
+        self.assertEqual(_PROTOCOL.crc16_x25(b"123456789"), 0x906E)
 
-    def test_build_captured_setting_commands(self) -> None:
-        for tag, value in (
-            (0x0E, b"\x01"),
-            (0x08, bytes.fromhex("48 02")),
-            (0x10, bytes.fromhex("05 32 43 ec 80")),
+    def test_build_commands_match_captured_app_frames(self) -> None:
+        """Rebuild app commands the station acknowledged, checksums included."""
+        prefix = "4e4f56410001010000000200000000001"
+        for name, frame in (
+            ("AC on", "3006b9b8d1937dc1c7f0100000000000a00ff800000010001"),
+            ("AC and DC on", "3004c3659095ba8257f0100000000000a00ff80000001000f"),
+            ("outputs off", "3005510e40ffd06177f0100000000000a00ff800000010000"),
+            ("normal charging", "3002160c7eb43886d7f0100000000000e00ff800000010001"),
+            ("584 W limit", "4008f7088996087397f0100000000000800ff80000002004802"),
+            (
+                "breathing light",
+                "700560f16bf7eba227f0100000000001000ff8000000500023243ec80",
+            ),
         ):
-            with self.subTest(tag=tag):
-                command = _PROTOCOL.build_setting_command(
-                    tag, value, bytes(4), bytes.fromhex("12 34 56")
-                )
+            with self.subTest(name=name):
+                captured = bytes.fromhex(prefix + frame)
+                record = parse_nova_message(captured).records[0]
                 self.assertEqual(
-                    command[22:],
-                    bytes.fromhex("12 34 56 7f 01 00 00 00 00 00")
-                    + tag.to_bytes(2, "little")
-                    + bytes.fromhex("ff 80 00 00")
-                    + len(value).to_bytes(2, "little")
-                    + value,
+                    _PROTOCOL.build_setting_command(
+                        record.tag, record.value, captured[22:25]
+                    ),
+                    captured,
                 )
-                message = parse_nova_message(command)
-                self.assertTrue(message.complete)
-                self.assertEqual(message.records[0].tag, tag)
-                self.assertEqual(message.records[0].value, value)
+                if record.tag == 0x0A:
+                    self.assertEqual(
+                        _PROTOCOL.build_output_command(
+                            record.value[0], captured[22:25]
+                        ),
+                        captured,
+                    )
 
 
 if __name__ == "__main__":
