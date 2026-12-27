@@ -59,5 +59,9 @@ so those commands can time out even if applied. Commands are serialized with
 output commands. Light commands preserve the last reported fields not being
 changed, so avoid simultaneous control from another client.
 
+Ambient light effects are **Always on**, **Breathing**, **Breathing (chroma)**,
+**Flashing**, and **SOS**. The previous effect names **Steady** and **Colorful
+breathing** remain available as aliases.
+
 Historical statistics are not exposed. Raw payloads are not stored as entity
 attributes because they can include network details.

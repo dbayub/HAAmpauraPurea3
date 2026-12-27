@@ -309,7 +309,7 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         await light.async_turn_on(effect="Colorful breathing")
         self.assertEqual(select.current_option, "normal")
         self.assertEqual(number.native_value, 584)
-        self.assertEqual(light.effect, "Colorful breathing")
+        self.assertEqual(light.effect, "Breathing (chroma)")
         self.assertEqual(light.rgb_color, (67, 236, 128))
         self.assertEqual(
             self.mqtt.async_publish.await_args.args[2][40:],
@@ -325,6 +325,47 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.mqtt.async_publish.await_args.args[2][40:],
             bytes.fromhex("00 64 0a 14 1e"),
         )
+
+    async def test_light_effects_send_and_report_captured_modes(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(
+            _message(_setting(0x10, bytes.fromhex("00 32 43 ec 80")))
+        )
+
+        async def publish(_hass, _topic, payload, **_kwargs):
+            coordinator._handle_message(_message(_ack(payload)))
+            coordinator._handle_message(_message(_setting(0x10, payload[40:])))
+
+        self.mqtt.async_publish.side_effect = publish
+        self.entry.entry_id = "entry-1"
+        _load_module("entity")
+        light = _load_module("light").AmpauraAmbientLight(coordinator, self.entry)
+
+        for effect, mode in (
+            ("Always on", 1),
+            ("Breathing", 2),
+            ("Breathing (chroma)", 5),
+            ("Flashing", 3),
+            ("SOS", 4),
+            ("Steady", 1),
+            ("Colorful breathing", 5),
+        ):
+            with self.subTest(effect=effect):
+                self.assertIn(effect, light._attr_effect_list)
+                await light.async_turn_on(effect=effect)
+                payload = self.mqtt.async_publish.await_args.args[2]
+                self.assertEqual(payload[40:], bytes([mode, 50, 67, 236, 128]))
+                self.assertEqual(
+                    light.effect,
+                    {1: "Always on", 2: "Breathing", 5: "Breathing (chroma)",
+                     3: "Flashing", 4: "SOS"}[mode],
+                )
+
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        with self.assertRaisesRegex(error, "Unknown ambient light effect"):
+            await light.async_turn_on(effect="Not an effect")
+        self.assertEqual(self.mqtt.async_publish.await_count, 7)
 
     async def test_setting_requires_fresh_state_and_device_power_limit(self):
         coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)

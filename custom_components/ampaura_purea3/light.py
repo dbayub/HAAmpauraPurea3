@@ -18,10 +18,12 @@ from .coordinator import AmpauraCoordinator
 from .entity import AmpauraSettingEntity
 
 _EFFECTS = {
-    "Steady": 1,
+    "Always on": 1,
     "Breathing": 2,
+    "Breathing (chroma)": 5,
     "Flashing": 3,
     "SOS": 4,
+    "Steady": 1,
     "Colorful breathing": 5,
 }
 
