@@ -42,13 +42,22 @@ def _output(value: int) -> bytes:
 
 
 def _ack(command: bytes) -> bytes:
-    response = bytearray(command[:-1])
+    response = bytearray(command[:40])
     response[6] = 2
     response[10] = 0x10
     response[16:18] = (len(response) - 22).to_bytes(2, "little")
     response[25] = 0xFF
     response[38:40] = b"\x00\x00"
     return bytes(response)
+
+
+def _setting(tag: int, value: bytes) -> bytes:
+    return _nova(
+        tag.to_bytes(2, "little")
+        + bytes.fromhex("ff 00 00 00")
+        + len(value).to_bytes(2, "little")
+        + value
+    )
 
 
 class _Coordinator:
@@ -99,6 +108,9 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             "homeassistant.components.mqtt",
             "homeassistant.components.sensor",
             "homeassistant.components.switch",
+            "homeassistant.components.select",
+            "homeassistant.components.number",
+            "homeassistant.components.light",
             "homeassistant.config_entries",
             "homeassistant.const",
             "homeassistant.core",
@@ -120,7 +132,8 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         sys.modules["homeassistant.components"].mqtt = mqtt
         sys.modules["homeassistant.config_entries"].ConfigEntry = object
         sys.modules["homeassistant.const"].Platform = types.SimpleNamespace(
-            SENSOR="sensor", SWITCH="switch"
+            SENSOR="sensor", SWITCH="switch", SELECT="select", NUMBER="number",
+            LIGHT="light",
         )
         sys.modules["homeassistant.const"].PERCENTAGE = "%"
         sys.modules["homeassistant.const"].UnitOfPower = types.SimpleNamespace(WATT="W")
@@ -146,6 +159,19 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         sys.modules["homeassistant.components.switch"].SwitchEntity = type(
             "SwitchEntity", (), {}
         )
+        select = sys.modules["homeassistant.components.select"]
+        select.SelectEntity = type("SelectEntity", (), {})
+        number = sys.modules["homeassistant.components.number"]
+        number.NumberEntity = type("NumberEntity", (), {})
+        number.NumberDeviceClass = types.SimpleNamespace(POWER="power")
+        number.NumberMode = types.SimpleNamespace(SLIDER="slider")
+        light = sys.modules["homeassistant.components.light"]
+        light.LightEntity = type("LightEntity", (), {})
+        light.LightEntityFeature = types.SimpleNamespace(EFFECT=1)
+        light.ColorMode = types.SimpleNamespace(RGB="rgb")
+        light.ATTR_BRIGHTNESS = "brightness"
+        light.ATTR_EFFECT = "effect"
+        light.ATTR_RGB_COLOR = "rgb_color"
         sensor = sys.modules["homeassistant.components.sensor"]
         sensor.SensorEntity = type("SensorEntity", (), {})
         sensor.SensorDeviceClass = types.SimpleNamespace(BATTERY="battery", POWER="power")
@@ -250,6 +276,138 @@ class MqttCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(solar._attr_device_class, "power")
         self.assertEqual(solar._attr_native_unit_of_measurement, "W")
         self.assertEqual(solar._attr_state_class, "measurement")
+
+    async def test_settings_confirm_and_preserve_light_fields(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        energy = bytes(16) + (1000).to_bytes(2, "little") + bytes(4)
+        for tag, value in (
+            (0x20, energy),
+            (0x08, (3440).to_bytes(2, "little")),
+            (0x0E, b"\x00"),
+            (0x10, bytes.fromhex("00 32 43 ec 80")),
+        ):
+            coordinator._handle_message(_message(_setting(tag, value)))
+
+        async def publish(_hass, _topic, payload, **_kwargs):
+            tag = int.from_bytes(payload[32:34], "little")
+            value = payload[40:]
+            coordinator._handle_message(_message(_ack(payload)))
+            coordinator._handle_message(_message(_setting(tag, value)))
+
+        self.mqtt.async_publish.side_effect = publish
+        self.entry.entry_id = "entry-1"
+        _load_module("entity")
+        select = _load_module("select").AmpauraChargeMode(coordinator, self.entry)
+        number = _load_module("number").AmpauraChargePower(coordinator, self.entry)
+        light = _load_module("light").AmpauraAmbientLight(coordinator, self.entry)
+        self.assertEqual(select.current_option, "fast")
+        self.assertEqual(number.native_max_value, 1000)
+        self.assertFalse(light.is_on)
+        await select.async_select_option("normal")
+        await number.async_set_native_value(584.0)
+        await light.async_turn_on(effect="Colorful breathing")
+        self.assertEqual(select.current_option, "normal")
+        self.assertEqual(number.native_value, 584)
+        self.assertEqual(light.effect, "Colorful breathing")
+        self.assertEqual(light.rgb_color, (67, 236, 128))
+        self.assertEqual(
+            self.mqtt.async_publish.await_args.args[2][40:],
+            bytes.fromhex("05 32 43 ec 80"),
+        )
+        await light.async_turn_on(brightness=255, rgb_color=(10, 20, 30))
+        self.assertEqual(
+            self.mqtt.async_publish.await_args.args[2][40:],
+            bytes.fromhex("05 64 0a 14 1e"),
+        )
+        await light.async_turn_off()
+        self.assertEqual(
+            self.mqtt.async_publish.await_args.args[2][40:],
+            bytes.fromhex("00 64 0a 14 1e"),
+        )
+
+    async def test_setting_requires_fresh_state_and_device_power_limit(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        coordinator._handle_message(_message(_setting(0x08, b"\x00\x00"), retain=True))
+        with self.assertRaisesRegex(error, "Recent setting telemetry"):
+            await coordinator.async_set_charge_power(584)
+        coordinator._handle_message(_message(_setting(0x08, b"\x00\x00")))
+        with self.assertRaisesRegex(error, "device limit"):
+            await coordinator.async_set_charge_power(584)
+        energy = bytes(16) + (1000).to_bytes(2, "little") + bytes(4)
+        coordinator._handle_message(_message(_setting(0x20, energy)))
+        with self.assertRaisesRegex(error, "device limit"):
+            await coordinator.async_set_charge_power(1001)
+        self.mqtt.async_publish.assert_not_awaited()
+
+    async def test_setting_ack_requires_matching_later_telemetry(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(_message(_setting(0x0E, b"\x00")))
+
+        async def publish(_hass, _topic, payload, **_kwargs):
+            coordinator._handle_message(_message(_setting(0x0E, b"\x01")))
+            coordinator._handle_message(_message(_ack(payload)))
+
+        self.mqtt.async_publish.side_effect = publish
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        with patch.object(self.module, "_COMMAND_TIMEOUT", 0.01):
+            with self.assertRaisesRegex(error, "not acknowledged and confirmed"):
+                await coordinator.async_set_setting(0x0E, lambda _: b"\x01")
+        self.assertFalse(coordinator.setting_fresh(0x0E))
+
+    async def test_setting_ignores_retained_and_unrelated_acknowledgments(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(_message(_setting(0x0E, b"\x00")))
+
+        async def publish(_hass, _topic, payload, **_kwargs):
+            coordinator._handle_message(_message(_ack(payload), retain=True))
+            unrelated = bytearray(_ack(payload))
+            unrelated[32:34] = b"\x0a\x00"
+            coordinator._handle_message(_message(bytes(unrelated)))
+            coordinator._handle_message(_message(_setting(0x0E, b"\x01")))
+
+        self.mqtt.async_publish.side_effect = publish
+        error = sys.modules["homeassistant.exceptions"].HomeAssistantError
+        with patch.object(self.module, "_COMMAND_TIMEOUT", 0.01):
+            with self.assertRaisesRegex(error, "not acknowledged and confirmed"):
+                await coordinator.async_set_setting(0x0E, lambda _: b"\x01")
+        self.assertFalse(coordinator.setting_fresh(0x0E))
+
+    async def test_setting_and_output_commands_are_serialized(self):
+        coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)
+        coordinator.connected = True
+        coordinator._handle_message(_message(_setting(0x0E, b"\x00")))
+        coordinator._handle_message(_message(_output(0)))
+        first_published = asyncio.Event()
+        second_published = asyncio.Event()
+
+        async def publish(_hass, _topic, _payload, **_kwargs):
+            if self.mqtt.async_publish.await_count == 1:
+                first_published.set()
+            else:
+                second_published.set()
+
+        self.mqtt.async_publish.side_effect = publish
+        first = asyncio.create_task(
+            coordinator.async_set_setting(0x0E, lambda _: b"\x01")
+        )
+        await first_published.wait()
+        second = asyncio.create_task(coordinator.async_set_output(1, True))
+        await asyncio.sleep(0)
+        self.assertEqual(self.mqtt.async_publish.await_count, 1)
+        payload = self.mqtt.async_publish.await_args.args[2]
+        coordinator._handle_message(_message(_ack(payload)))
+        coordinator._handle_message(_message(_setting(0x0E, b"\x01")))
+        await first
+        await second_published.wait()
+        payload = self.mqtt.async_publish.await_args.args[2]
+        coordinator._handle_message(_message(_ack(payload)))
+        coordinator._handle_message(_message(_output(1)))
+        await second
 
     async def test_switch_commands_preserve_bits_and_serialize(self):
         coordinator = self.module.AmpauraCoordinator(self.hass, self.entry)

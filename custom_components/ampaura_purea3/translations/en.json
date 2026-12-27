@@ -18,6 +18,25 @@
     }
   },
   "entity": {
+    "select": {
+      "charge_mode": {
+        "name": "Charging mode",
+        "state": {
+          "fast": "Fast",
+          "normal": "Normal"
+        }
+      }
+    },
+    "number": {
+      "charge_power": {
+        "name": "Charging power limit"
+      }
+    },
+    "light": {
+      "ambient_light": {
+        "name": "Ambient light"
+      }
+    },
     "switch": {
       "ac": {
         "name": "AC output"

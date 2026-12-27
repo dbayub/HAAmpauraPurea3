@@ -111,14 +111,32 @@ def extract_serial(payload: bytes) -> str | None:
     return match.group().decode("ascii")
 
 
-def build_output_command(state: int, header_field: bytes, request_id: bytes) -> bytes:
-    """Build the captured output-state command format."""
-    if not 0 <= state <= 0xFF or len(header_field) != 4 or len(request_id) != 3:
-        raise ValueError("Invalid output command fields")
+def build_setting_command(
+    tag: int, value: bytes, header_field: bytes, request_id: bytes
+) -> bytes:
+    """Build a captured single-record write command."""
+    if (
+        not 0 <= tag <= 0xFFFF
+        or len(value) > 0xFFFF - 18
+        or len(header_field) != 4
+        or len(request_id) != 3
+    ):
+        raise ValueError("Invalid command fields")
     return (
-        bytes.fromhex("4e 4f 56 41 00 01 01 00 00 00 02 00 00 00 00 00 13 00")
+        bytes.fromhex("4e 4f 56 41 00 01 01 00 00 00 02 00 00 00 00 00")
+        + (18 + len(value)).to_bytes(2, "little")
         + header_field
         + request_id
-        + bytes.fromhex("7f 01 00 00 00 00 00 0a 00 ff 80 00 00 01 00")
-        + bytes([state])
+        + bytes.fromhex("7f 01 00 00 00 00 00")
+        + tag.to_bytes(2, "little")
+        + bytes.fromhex("ff 80 00 00")
+        + len(value).to_bytes(2, "little")
+        + value
     )
+
+
+def build_output_command(state: int, header_field: bytes, request_id: bytes) -> bytes:
+    """Build the captured output-state command format."""
+    if not 0 <= state <= 0xFF:
+        raise ValueError("Invalid output command fields")
+    return build_setting_command(0x0A, bytes([state]), header_field, request_id)

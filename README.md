@@ -1,9 +1,9 @@
 # Ampaura Purea 3 for Home Assistant
 
 This custom integration subscribes to an Ampaura Purea 3's MQTT telemetry and
-provides serial-number, battery-level, and solar input power sensors and AC,
-DC, and USB output switches. It uses Home Assistant's
-configured MQTT integration; it does not run a broker.
+provides serial-number, battery-level, and solar input power sensors, AC,
+DC, and USB output switches, charging settings, and ambient light control. It
+uses Home Assistant's configured MQTT integration; it does not run a broker.
 
 ## Setup
 
@@ -46,6 +46,18 @@ remains unknown. The app capture includes
 acknowledgments but no subsequent periodic output telemetry, so a command may
 still time out even if the station acts on it.
 
-Lighting commands, charging controls, and historical statistics are not exposed
-because their framing and field meanings have not been verified. Raw payloads
-are not stored as entity attributes because they can include network details.
+Charging mode, charging power limit, and ambient light commands use the same
+experimental command path as the output switches and have not been verified
+against a station from Home Assistant. The captured app commands identify fast
+and normal modes, charging power in watts, and light effects. The app's data
+model also identifies light brightness and RGB color, but those changes were
+not separately captured. The power limit slider is bounded by the current
+maximum reported by the station. Settings require recent live telemetry and
+wait for a matching acknowledgment and subsequent telemetry; in the capture,
+some charging-mode commands were acknowledged without a matching state update,
+so those commands can time out even if applied. Commands are serialized with
+output commands. Light commands preserve the last reported fields not being
+changed, so avoid simultaneous control from another client.
+
+Historical statistics are not exposed. Raw payloads are not stored as entity
+attributes because they can include network details.

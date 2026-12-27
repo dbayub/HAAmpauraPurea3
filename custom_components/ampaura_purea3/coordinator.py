@@ -17,11 +17,17 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import CONF_DEVICE_ID, CONF_TOPIC_GROUP, DOMAIN
-from .protocol import build_output_command, extract_serial, parse_nova_message
+from .protocol import (
+    build_output_command,
+    build_setting_command,
+    extract_serial,
+    parse_nova_message,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _STATE_MAX_AGE = 60.0
 _COMMAND_TIMEOUT = 40.0
+_SETTING_LENGTHS = {0x08: 2, 0x0E: 1, 0x10: 5, 0x20: 22}
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,34 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
         self._request_id: bytes | None = None
         self._acknowledged = False
         self._ack_output_version = 0
+        self._settings: dict[int, bytes] = {}
+        self._setting_times: dict[int, float] = {}
+        self._setting_versions: dict[int, int] = {}
+        self._setting_expiry: dict[int, Callable[[], None]] = {}
+        self._setting_tag: int | None = None
+        self._setting_ack_version = 0
+
+    def setting_value(self, tag: int) -> bytes | None:
+        """Return the last observed value of a supported setting."""
+        return self._settings.get(tag)
+
+    def setting_fresh(self, tag: int) -> bool:
+        """Require live, recent telemetry for setting control."""
+        updated_at = self._setting_times.get(tag)
+        return (
+            self.connected
+            and updated_at is not None
+            and time.monotonic() - updated_at <= _STATE_MAX_AGE
+        )
+
+    @property
+    def max_charge_power(self) -> int | None:
+        """Return the reported maximum charging power in watts."""
+        record = self.setting_value(0x20)
+        if record is None:
+            return None
+        maximum = int.from_bytes(record[16:18], "little")
+        return maximum if maximum > 0 else None
 
     @property
     def output_state_fresh(self) -> bool:
@@ -99,6 +133,19 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                 self._cancel_output_expiry = None
             if self._command_event is not None:
                 self._command_event.set()
+            self._clear_setting_freshness()
+        self.async_update_listeners()
+
+    def _clear_setting_freshness(self) -> None:
+        self._setting_times.clear()
+        for cancel in self._setting_expiry.values():
+            cancel()
+        self._setting_expiry.clear()
+
+    @callback
+    def _setting_expired(self, tag: int) -> None:
+        self._setting_expiry.pop(tag, None)
+        self._setting_times.pop(tag, None)
         self.async_update_listeners()
 
     @callback
@@ -126,6 +173,43 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
             if (
                 nova.frame_type == 2
                 and not message.retain
+                and record.metadata == b"\xff\x00\x00\x00"
+                and record.tag in _SETTING_LENGTHS
+                and len(record.value) == _SETTING_LENGTHS[record.tag]
+            ):
+                tag = record.tag
+                self._settings[tag] = record.value
+                self._setting_times[tag] = time.monotonic()
+                self._setting_versions[tag] = self._setting_versions.get(tag, 0) + 1
+                if tag in self._setting_expiry:
+                    self._setting_expiry.pop(tag)()
+                self._setting_expiry[tag] = async_call_later(
+                    self.hass,
+                    _STATE_MAX_AGE,
+                    lambda _now, tag=tag: self._setting_expired(tag),
+                )
+                if self._command_event is not None:
+                    self._command_event.set()
+            if (
+                self._setting_tag is not None
+                and self._request_id is not None
+                and not self._acknowledged
+                and nova.frame_type == 2
+                and not message.retain
+                and nova.sequence.to_bytes(2, "little") + nova.subheader[:1]
+                == self._request_id
+                and nova.subheader[1:2] == b"\xff"
+                and record.tag == self._setting_tag
+                and record.metadata == b"\xff\x80\x00\x00"
+                and not record.value
+            ):
+                self._acknowledged = True
+                self._setting_ack_version = self._setting_versions.get(record.tag, 0)
+                if self._command_event is not None:
+                    self._command_event.set()
+            if (
+                nova.frame_type == 2
+                and not message.retain
                 and record.tag == 0x0A
                 and record.metadata == b"\xff\x00\x00\x00"
                 and len(record.value) == 1
@@ -142,6 +226,7 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                     self._command_event.set()
             elif (
                 self._request_id is not None
+                and self._setting_tag is None
                 and not self._acknowledged
                 and nova.frame_type == 2
                 and not message.retain
@@ -226,12 +311,86 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                     self._output_updated_at = None
                     self.async_update_listeners()
 
+    async def async_set_setting(
+        self, tag: int, update: Callable[[bytes], bytes]
+    ) -> None:
+        """Write a setting and wait for an acknowledgment and fresh telemetry."""
+        async with self._command_lock:
+            current = self.setting_value(tag)
+            if not self.setting_fresh(tag) or current is None:
+                raise HomeAssistantError("Recent setting telemetry is required before control")
+            target = update(current)
+            if len(target) != _SETTING_LENGTHS[tag]:
+                raise HomeAssistantError("Invalid setting value")
+            if target == current:
+                return
+
+            self._setting_tag = tag
+            self._request_id = secrets.token_bytes(3)
+            self._acknowledged = False
+            self._command_event = asyncio.Event()
+            generation = self._connection_generation
+            confirmed = False
+            try:
+                await mqtt.async_publish(
+                    self.hass,
+                    self.command_topic,
+                    build_setting_command(
+                        tag, target, secrets.token_bytes(4), self._request_id
+                    ),
+                    qos=2,
+                    retain=False,
+                )
+                async with asyncio.timeout(_COMMAND_TIMEOUT):
+                    while True:
+                        if not self.connected or generation != self._connection_generation:
+                            raise HomeAssistantError("MQTT disconnected during setting command")
+                        if (
+                            self._acknowledged
+                            and self._setting_versions.get(tag, 0) > self._setting_ack_version
+                            and self.setting_value(tag) == target
+                        ):
+                            confirmed = True
+                            return
+                        await self._command_event.wait()
+                        self._command_event.clear()
+            except TimeoutError as err:
+                raise HomeAssistantError(
+                    "Setting command was not acknowledged and confirmed by telemetry"
+                ) from err
+            finally:
+                self._setting_tag = None
+                self._request_id = None
+                self._command_event = None
+                if not confirmed:
+                    self._setting_times.pop(tag, None)
+                    cancel = self._setting_expiry.pop(tag, None)
+                    if cancel is not None:
+                        cancel()
+                    self.async_update_listeners()
+
+    async def async_set_charge_power(self, watts: int) -> None:
+        """Set charging power within the device-reported maximum."""
+
+        def update(_current: bytes) -> bytes:
+            maximum = self.max_charge_power
+            if (
+                not self.setting_fresh(0x20)
+                or maximum is None
+                or not 0 <= watts <= maximum
+            ):
+                raise HomeAssistantError("Charging power exceeds the current device limit")
+            return watts.to_bytes(2, "little")
+
+        await self.async_set_setting(0x08, update)
+
     @callback
     def async_shutdown(self) -> None:
         """Remove MQTT subscriptions."""
         self.connected = False
         self._output_updated_at = None
         self._connection_generation += 1
+        self._clear_setting_freshness()
         if self._command_event is not None:
             self._command_event.set()
         while self._unsubscribe:

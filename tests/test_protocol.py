@@ -143,6 +143,29 @@ class ProtocolTests(unittest.TestCase):
         message = parse_nova_message(command)
         self.assertEqual(message.records[0].value, b"\x0f")
 
+    def test_build_captured_setting_commands(self) -> None:
+        for tag, value in (
+            (0x0E, b"\x01"),
+            (0x08, bytes.fromhex("48 02")),
+            (0x10, bytes.fromhex("05 32 43 ec 80")),
+        ):
+            with self.subTest(tag=tag):
+                command = _PROTOCOL.build_setting_command(
+                    tag, value, bytes(4), bytes.fromhex("12 34 56")
+                )
+                self.assertEqual(
+                    command[22:],
+                    bytes.fromhex("12 34 56 7f 01 00 00 00 00 00")
+                    + tag.to_bytes(2, "little")
+                    + bytes.fromhex("ff 80 00 00")
+                    + len(value).to_bytes(2, "little")
+                    + value,
+                )
+                message = parse_nova_message(command)
+                self.assertTrue(message.complete)
+                self.assertEqual(message.records[0].tag, tag)
+                self.assertEqual(message.records[0].value, value)
+
 
 if __name__ == "__main__":
     unittest.main()

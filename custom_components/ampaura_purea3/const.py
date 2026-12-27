@@ -6,4 +6,10 @@ DOMAIN = "ampaura_purea3"
 CONF_TOPIC_GROUP = "topic_group"
 CONF_DEVICE_ID = "device_id"
 DEFAULT_TOPIC_GROUP = "49152"
-PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [
+    Platform.SENSOR,
+    Platform.SWITCH,
+    Platform.SELECT,
+    Platform.NUMBER,
+    Platform.LIGHT,
+]
