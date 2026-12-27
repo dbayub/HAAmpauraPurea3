@@ -29,9 +29,12 @@ async def async_setup_entry(
         [
             AmpauraSerialSensor(coordinator, entry),
             AmpauraBatteryLevelSensor(coordinator, entry),
-            AmpauraInputPowerSensor(coordinator, entry, "solar_power"),
-            AmpauraInputPowerSensor(coordinator, entry, "ac_input_power"),
-            AmpauraInputPowerSensor(coordinator, entry, "dc_input_power"),
+            AmpauraPowerSensor(coordinator, entry, "solar_power"),
+            AmpauraPowerSensor(coordinator, entry, "ac_input_power"),
+            AmpauraPowerSensor(coordinator, entry, "dc_input_power"),
+            AmpauraPowerSensor(coordinator, entry, "ac_output_power"),
+            AmpauraPowerSensor(coordinator, entry, "dc_output_power"),
+            AmpauraPowerSensor(coordinator, entry, "usb_output_power"),
         ]
     )
 
@@ -106,8 +109,8 @@ class AmpauraBatteryLevelSensor(AmpauraSensor):
         return self.coordinator.data.battery_percentage
 
 
-class AmpauraInputPowerSensor(AmpauraSensor):
-    """Expose the input power reported for one charging source."""
+class AmpauraPowerSensor(AmpauraSensor):
+    """Expose the power reported for one input or output."""
 
     _attr_device_class = SensorDeviceClass.POWER
     _attr_native_unit_of_measurement = UnitOfPower.WATT
@@ -123,5 +126,5 @@ class AmpauraInputPowerSensor(AmpauraSensor):
 
     @property
     def native_value(self) -> int | None:
-        """Return the input power in watts."""
+        """Return the power in watts."""
         return getattr(self.coordinator.data, self._key)

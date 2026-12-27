@@ -63,6 +63,15 @@
       },
       "dc_input_power": {
         "name": "DC input power"
+      },
+      "ac_output_power": {
+        "name": "AC output power"
+      },
+      "dc_output_power": {
+        "name": "DC output power"
+      },
+      "usb_output_power": {
+        "name": "USB output power"
       }
     }
   }

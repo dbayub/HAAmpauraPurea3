@@ -156,7 +156,25 @@ class ProtocolTests(unittest.TestCase):
                 item = _PROTOCOL.NovaRecord(0x21, b"\xff\0\0\0", data)
                 message = _PROTOCOL.NovaMessage(2, 0, bytes(8), (item,), True)
                 self.assertEqual(message.ac_input_power, watts)
+                self.assertEqual(message.ac_output_power, 504)
                 self.assertIsNone(message.dc_input_power)
+
+    def test_dc_and_usb_output_power(self) -> None:
+        # Captured with DC and USB on (23.9 V bus, 13.2 V outputs) and no load.
+        captured = bytes.fromhex(
+            "00000000000000ef0000000000840001000000840000000000"
+        ) + bytes(37)
+        loaded = bytearray(captured)
+        loaded[11:13] = (300).to_bytes(2, "little")
+        loaded[17:19] = (260).to_bytes(2, "little")
+        loaded[23:25] = (15).to_bytes(2, "little")
+        for value, dc, usb in ((captured, 0, 0), (bytes(loaded), 275, 300)):
+            with self.subTest(dc=dc, usb=usb):
+                item = _PROTOCOL.NovaRecord(0x22, b"\xff\0\0\0", value)
+                message = _PROTOCOL.NovaMessage(2, 0, bytes(8), (item,), True)
+                self.assertEqual(message.dc_output_power, dc)
+                self.assertEqual(message.usb_output_power, usb)
+                self.assertIsNone(message.ac_output_power)
 
     def test_rejects_mismatched_message_length(self) -> None:
         with self.assertRaises(ValueError):

@@ -45,6 +45,9 @@ class ApplianceData:
     solar_power: int | None = None
     ac_input_power: int | None = None
     dc_input_power: int | None = None
+    ac_output_power: int | None = None
+    dc_output_power: int | None = None
+    usb_output_power: int | None = None
     notification_length: int | None = None
     output_state: int | None = None
 
@@ -271,6 +274,21 @@ class AmpauraCoordinator(DataUpdateCoordinator[ApplianceData]):
                     nova.dc_input_power
                     if nova.dc_input_power is not None
                     else previous.dc_input_power
+                ),
+                ac_output_power=(
+                    nova.ac_output_power
+                    if nova.ac_output_power is not None
+                    else previous.ac_output_power
+                ),
+                dc_output_power=(
+                    nova.dc_output_power
+                    if nova.dc_output_power is not None
+                    else previous.dc_output_power
+                ),
+                usb_output_power=(
+                    nova.usb_output_power
+                    if nova.usb_output_power is not None
+                    else previous.usb_output_power
                 ),
                 notification_length=len(message.payload),
                 output_state=output_state,

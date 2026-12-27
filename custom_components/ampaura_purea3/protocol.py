@@ -88,6 +88,28 @@ class NovaMessage:
         value = self._telemetry_value(0x21, 81)
         return int.from_bytes(value[6:8], "little") if value is not None else None
 
+    @property
+    def ac_output_power(self) -> int | None:
+        """Return the inverter's active AC output power in watts."""
+        value = self._telemetry_value(0x21, 81)
+        return int.from_bytes(value[14:16], "little") if value is not None else None
+
+    @property
+    def dc_output_power(self) -> int | None:
+        """Return the combined power of both 12 V outputs in watts."""
+        value = self._telemetry_value(0x22, 62)
+        if value is None:
+            return None
+        return int.from_bytes(value[17:19], "little") + int.from_bytes(
+            value[23:25], "little"
+        )
+
+    @property
+    def usb_output_power(self) -> int | None:
+        """Return the 24 V bus power (USB and wireless charging) in watts."""
+        value = self._telemetry_value(0x22, 62)
+        return int.from_bytes(value[11:13], "little") if value is not None else None
+
 
 def parse_nova_message(payload: bytes) -> NovaMessage:
     """Parse a NOVA frame and its length-prefixed records."""
